@@ -16,13 +16,13 @@ equivalent tools on PATH. Native hosted tests use the host compiler.
 |---|---|
 | `toolchain/` | Cross-toolchain image |
 | `kernel/` | Kernel source |
-| `kernel/cmake/` | Kernel-side CMake helpers, `i686-toolchain.cmake`, `add_driver`, `add_hal`, `add_subsystem` |
+| `kernel/cmake/` | Kernel-side CMake helpers, `i686-toolchain.cmake`, `add_hal`, `add_subsystem` |
 | `kernel-hal-x86-old/` | Legacy x86 HAL |
 | `kernel/Subsystems/Network/` | Loadable network subsystem |
 | `kernel/ELoader/` | Native ELF userspace bootstrap loader |
 | `kernel/API/` | Kernel and driver interface headers |
 | `kernel/KStd/` | Kernel-space C++ support headers and tests |
-| `drivers/` | Driver source and build files |
+| `drivers/` | Driver source, build files, and standalone `add_driver` helper |
 | `userspace-base/CRT/` | Application startup, lifecycle and C library |
 | `userspace-apps/` | Independent SDK-consuming applications |
 | `userspace-base/SDK/` | SDK producer, CMake package, compiler drivers and GUI |
@@ -117,26 +117,18 @@ See the [kernel constructor startup code](../kernel/Source/src/crt_init.cpp),
 [linker script](../kernel/Source/linker.ld), and
 [module initializer validation](../kernel/Components/Loader/src/elf_init.hpp).
 
-For CLion with a Docker toolchain, open the **repository root**, not `kernel/`
-or `userspace-base/SDK/`. CLion mounts the opened project directory; opening a component
-alone omits required sibling directories. The root CMake launcher adds only
-one component, selected with `-DUNDOS_COMPONENT=Kernel` (the default), `SDK`,
-`CRT`, or `Hosted`. Use a separate build directory and profile for each.
-The Python commands and standalone component entry points remain independent.
-
-For Kernel, SDK, and CRT profiles, select the Docker cross-toolchain with
-`i686-elf-gcc/g++`. The launcher selects the matching toolchain file before
-compiler detection. Kernel/HAL images use `kernel/cmake/i686-toolchain.cmake`;
-SDK and CRT use `userspace-base/SDK/UnDOS-toolchain.cmake`. Do not exchange their shared-library
-link modes. Do not reuse a macOS/native cache or pass
-`CMAKE_OSX_ARCHITECTURES`/`-arch` flags to the cross-compiler.
+For CLion, use the [container toolchains and standalone presets](CLion.md).
+Each component can be opened on its own; CMake downloads pinned dependencies
+when sibling checkouts are absent. The root CMake launcher still adds one
+component selected with `-DUNDOS_COMPONENT=Kernel` (the default), `SDK`, `CRT`,
+or `Hosted`. Use a separate build directory and profile for each.
+Do not exchange the kernel and SDK toolchain files or reuse native caches.
 For `Hosted`, select native host compilers, not the i386 cross-compiler.
-If CLion reports compiler-information errors from `cc`/`c++` rather than
-`i686-elf-gcc/g++`, check the profile's selected toolchain and reset its CMake
-cache. Old component caches cannot be reused as root workspace caches.
 
-SDK and kernel source builds require a sibling `undos-abi/` directory and the
-cross-toolchain. HAL and driver builds also use `kernel/`.
+SDK and kernel source builds need the public ABI and the cross-toolchain.
+HAL and driver builds also need the kernel headers and CMake helpers.
+Sibling checkouts are used when present; standalone CMake builds download
+locked GitHub revisions when they are absent.
 The kernel build produces `kernel-headers.zip` with `API/`, `KStd/`, and
 `cmake/`; tag releases include this archive, `kernel.elf`, `ELoader.elf`, and
 `network.elf`. Extract the archive into `kernel/` for HAL or driver builds

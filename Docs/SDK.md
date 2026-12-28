@@ -4,9 +4,10 @@
 
 ## Application SDK and Docker image (Phase 2)
 
-Docker release, cross-host validation, and later runtime work remain future
-work. Native host compiler archives are not documented as an implemented
-capability.
+The published application build image is
+`ghcr.io/undos-project/userspace-base:latest`. Use the
+[CLion presets](CLion.md) to build each repository application without building
+the SDK first. Native host compiler archives are not an implemented capability.
 
 The `sdk` CMake target builds and stages an application-only SDK. It can be
 built without compiling the kernel, HAL, drivers, ELoader, or disk images.
@@ -55,8 +56,9 @@ base-image digest instead of a mutable development tag.
 Docker uses Linux containers on all supported hosts. Build both prerequisite
 and SDK images for the same host/container architecture: Linux amd64 for
 Intel/AMD hosts or Linux arm64 for Apple Silicon/ARM hosts. Both cross-compile
-to **the same i386 UnDOS target**. Native macOS/Windows compiler executables
-and published multi-architecture SDK images are not produced by this target.
+to **the same i386 UnDOS target**. Native macOS/Windows compiler executables are not produced by this target.
+Published multi-architecture image availability is **unverified**; use the
+platform supplied by the registry image.
 No image is automatically pushed to a registry.
 
 ### Build an external application
