@@ -1,0 +1,19 @@
+.DS_Store
+.idea/
+/build*
+bin/filesystem
+bin/fat32.img
+**/.build
+*.pyc
+
+# Syscall bindings belong in each CMake build tree, never in source directories.
+/undos-abi/include/undos/syscalls/
+/undos-abi/userspace.h
+/kernel/Source/src/syscalls/__kernel_types.h
+/kernel/Source/src/syscalls/handler_syscall.cpp
+/kernel/Source/src/syscalls/syscalls.hpp
+
+/HDD_IMG.IMG
+/SERIAL_*.txt
+/BuildHosted/
+!build-hdd.sh

@@ -1,0 +1,27 @@
+[submodule "boot"]
+	path = boot
+	url = git@github.com:UnDOS-Project/boot-grub-module
+[submodule "toolchain"]
+	path = toolchain
+	url = git@github.com:UnDOS-Project/toolchain
+[submodule "undos-abi"]
+	path = undos-abi
+	url = git@github.com:UnDOS-Project/abi
+[submodule "userspace-base"]
+	path = userspace-base
+	url = git@github.com:UnDOS-Project/userspace-base.git
+[submodule "kernel"]
+	path = kernel
+	url = git@github.com:UnDOS-Project/kernel.git
+[submodule "drivers"]
+	path = drivers
+	url = git@github.com:UnDOS-Project/drivers.git
+[submodule "kernel-hal-x86-old"]
+	path = kernel-hal-x86-old
+	url = git@github.com:UnDOS-Project/kernel-hal-x86old.git
+[submodule "userspace-apps"]
+	path = userspace-apps
+	url = git@github.com:UnDOS-Project/userspace-initial-apps.git
+[submodule "hive-editor"]
+	path = hive-editor
+	url = git@github.com:UnDOS-Project/hive-editor.git
