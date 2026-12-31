@@ -45,15 +45,20 @@ physical address types to reduce lifetime and address-space mistakes. See
 
 ## Follow one boot to an application
 
-The current image uses GRUB's `undos_direct` module to hand the kernel and HAL
-images to the kernel entry. `kernel_core_main` initializes the HAL and kernel
-managers, mounts an early read-only boot volume, starts boot drivers, discovers
-native volumes, and mounts the selected root. It registers `NativeElfLoader`
-before starting `/System/init.elf`. See [current boot order](Architecture.md#current-boot-path).
+The current image uses GRUB to load the UnDOS Multiboot2 Stage 1.5 and preload
+the kernel and HAL images as modules. The stage links them and constructs the
+kernel handoff; GRUB still performs disk and filesystem access. `kernel_core_main`
+initializes the HAL and kernel managers, mounts an early read-only boot volume,
+starts boot drivers, discovers native volumes, and mounts the selected root. It
+registers `NativeElfLoader` before starting `/System/init.elf`. See
+[current boot order](Architecture.md#current-boot-path).
 
 ```mermaid
 flowchart LR
-    G[GRUB direct loader] --> K[Kernel entry]
+    G[GRUB] --> S[Multiboot2 Stage 1.5]
+    G --> Modules[Preloaded kernel and HAL]
+    Modules --> S
+    S --> K[Kernel entry]
     K --> H[HAL]
     H --> M[Kernel managers]
     M --> P[PnP and drivers]

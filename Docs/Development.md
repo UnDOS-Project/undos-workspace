@@ -23,6 +23,7 @@ equivalent tools on PATH. Native hosted tests use the host compiler.
 | `kernel/API/` | Kernel and driver interface headers |
 | `kernel/KStd/` | Kernel-space C++ support headers and tests |
 | `drivers/` | Driver source, build files, and standalone `add_driver` helper |
+| `boot/Stage15/` | GRUB-loaded Multiboot2 stage and preloaded kernel/HAL handoff |
 | `userspace-base/CRT/` | Application startup, lifecycle and C library |
 | `userspace-apps/` | Independent SDK-consuming applications |
 | `userspace-base/SDK/` | SDK producer, CMake package, compiler drivers and GUI |
@@ -44,7 +45,7 @@ python3 Tools/build.py hal-x86-old --docker
 python3 Tools/build.py subsystem-network --docker
 python3 Tools/build.py loader-elfundos --docker
 python3 Tools/build.py apps --docker
-python3 Tools/build.py grub-direct --docker
+python3 Tools/build.py stage15 --docker
 python3 Tools/build.py image --docker
 python3 Tools/build.py hosted
 ```
@@ -55,7 +56,7 @@ The application set includes `KRECV.ELF` for
 
 `apps` stages the SDK, then calls `userspace-apps/build.py`. That script also
 builds the applications with an installed SDK and no kernel checkout. `image`
-builds the kernel, HAL, network subsystem, drivers, ELF loader, SDK and applications, then assembles `build/image/os.iso` and
+builds the kernel, HAL, network subsystem, drivers, ELF loader, SDK, applications, and Multiboot2 Stage 1.5, then assembles `build/image/os.iso` and
 `build/image/fat32.img`. Kernel and SDK builds remain independent.
 Keep component dependencies within their ownership boundaries. Do not add
 application dependencies to the kernel or kernel dependencies to the SDK
@@ -85,7 +86,8 @@ Actions read access. Pull requests from forks require a public package.
 
 Build trees are separated by component and configuration:
 `build/kernel-components/Debug`, `build/hal-x86-old/Debug`,
-`build/driver-components/Debug`, `build/sdk-components/Debug`, `build/sdk/Debug`,
+`build/driver-components/Debug`, `build/stage15/Debug`,
+`build/sdk-components/Debug`, `build/sdk/Debug`,
 `build/apps-sdk/<name>/Debug`, and `build/hosted/Debug`. Image assembly consumes
 generated artifact manifests and rebuilds `build/Staging/` from scratch. It never
 reuses files from an earlier build. The image layout is visible at
@@ -213,7 +215,8 @@ The generated GRUB configuration selects the root volume with
 `root=UUID=3937-4D14`. The UUID is the FAT volume serial number written as
 eight hexadecimal digits, with a hyphen after the fourth digit. Hexadecimal
 letters can use either case. For example, serial `0x39374D14` is
-`3937-4D14`. `Tools/make-initial-disk.py` writes this serial into the image.
+`3937-4D14`. `Tools/make-initial-disk.py` and `create-initial-hdd.sh` write
+this serial into the image.
 
 UUID selection probes native Volume devices after Plug and Play discovery has
 settled. It supports FAT12, FAT16, and FAT32 volumes with a valid serial field.
@@ -227,89 +230,85 @@ selected volume must be FAT12, FAT16, or FAT32 on a supported BIOS-visible disk;
 [Storage](Storage.md#read-the-early-boot-volume). Native device-name selectors
 are not supported. A UUID selector requires `rootfs=FAT`.
 
-## Direct GRUB loader
+## GRUB-loaded Multiboot2 Stage 1.5
 
-Fresh images load the kernel and HAL with the `undos_direct` GRUB module.
-The archived Stage 1.5 sources remain in the tree, but normal kernel builds
-and fresh images do not require or stage `undos-boot`.
-
-The build uses `build/grub-direct-loader/target/grub-core/undos_direct.mod`
-if present. Otherwise it copies `Boot/build/undos_direct.mod` if present, or
-builds the module from the `Boot/` submodule. Place a release module at the
-first path, or at the second path if the first is absent, to use it without
-building. The build does not download releases yet.
-Initialize the submodule with `git submodule update --init Boot`. The module
-builder is described in [its build guide](../Boot/README.md).
-
-Image assembly checks the module's ELF format and metadata, and the shipped
-GRUB runtime inventory. It does not check module provenance or establish
-compatibility with the kernel, HAL, or GRUB runtime; these remain unverified
-until tested together.
+Fresh images load `boot/Stage15/undos_stage15.elf` with GRUB's `multiboot2`
+command and preload `kernel.elf` and `hal_x86_old.elf` with `module2`. The stage
+validates the Multiboot2 information tags, links both ELF32 images, constructs
+the existing `BootInfo` ABI and paging state, and transfers to the kernel. GRUB
+still performs disk/filesystem access and reads all three ELF files; this stage
+does not replace GRUB or implement a disk reader. `boot/GrubDirect/` remains as
+inactive legacy source and is not built by the root image workflow.
 
 Run the commands from the repository root:
 
 ```sh
-python3 Tools/build.py grub-direct --docker --build-root build/grub-direct-loader
-python3 Tools/build.py image --docker --build-root build/grub-direct-loader
+python3 Tools/build.py stage15 --docker --build-root build/stage15
+python3 Tools/build.py image --docker --build-root build/stage15
 ```
 
-To rebuild the kernel and HAL, then publish a refresh
-of the existing private HDD image, run this command from any directory:
+The image command builds the kernel, HAL, drivers, applications, and Stage 1.5,
+then assembles `build/stage15/image/os.iso` and `fat32.img`. The Alpine
+toolchain image supplies `grub-mkrescue`, `xorriso`, and, on supported Alpine
+architectures, the BIOS module runtime as prebuilt packages. Image assembly
+uses that package runtime directly rather than a workspace copy. Project builds
+do not build `undos_direct`; the initial-HDD workflow has a separate pinned
+GRUB cross-build fallback for cached images without the `i386-pc` package
+runtime. Assembly validates the Stage 1.5 ELF32/Multiboot2 header and stages
+`multiboot2.mod`, its declared module dependencies, and the dependency list
+alongside the new boot payloads.
+
+Create or replace the initial HDD image with `./create-initial-hdd.sh`. This
+formats the disk, installs the MBR/core using the toolchain image's native
+`grub-mkimage`, copies the complete `i386-pc` runtime—including all built
+modules—and installs `Image/grub.cfg.in`. It uses Alpine's packaged runtime
+when present. If the cached toolchain image lacks BIOS modules (as on Alpine
+ARM64), it builds a separate `undos-grub-i386-pc:2.14` image from the pinned
+upstream GRUB 2.14 source with the existing `i686-elf` cross-compiler; this
+does not rebuild the general toolchain image or build `undos_direct`. Docker
+uses the cached toolchain image's own platform for both paths. This workflow
+requires that image, network access for the one-time GRUB source/dependency
+download when the fallback is needed, and host `mformat`, `mmd`, and `mcopy`
+utilities. The cross-build explicitly targets the i386 instruction set so the
+BIOS core can start on 486-class CPUs. It is the only HDD workflow that
+installs GRUB; `build-hdd.sh` intentionally leaves an already-installed GRUB
+core unchanged. The generated core embeds `boot/grub-early.cfg`: it searches
+for the FAT volume by UUID, sets GRUB's `root` and `prefix`, and loads
+`/boot/grub/grub.cfg` automatically. The `configfile` command is included in
+the core, so no prompt commands or manually loaded module are needed. Initial
+HDD images reserve the final 256 sectors for compatibility with ATA devices
+that report a slightly smaller capacity; the MBR partition length and FAT BPB
+volume size are set to that same reserved boundary.
+
+To rebuild and publish OS artifacts to the existing HDD image, run
+`./build-hdd.sh` intentionally. It builds Stage 1.5, kernel, HAL, drivers, and
+applications, then syncs their managed `boot/` and `System/` payloads through
+`build/Staging/`. It does not install or update GRUB, rewrite `grub.cfg`, touch
+the disk's boot area, or remove GRUB modules; the image must already have been
+initialized with `create-initial-hdd.sh`. It performs no QEMU boot test and
+requires Python 3, Docker with an available daemon, mtools (`mdir`, `mtype`,
+`mcopy`, and `mmd`), and `lsof`. It checks disk identity and file inventories
+before and after the sync. Do not run it unless you intend to change
+`HDD_IMG.IMG`.
+
+The stage expects GRUB's 32-bit protected-mode handoff with paging disabled,
+uses the shared loader core's ELF32 and 512 MiB memory-map constraints, and
+retains the existing kernel/HAL `BootInfo` contract. CPU preflight and the final
+transition are reused from the direct-loader implementation, but QEMU success
+does not establish physical 386/486 compatibility. Hardware compatibility
+remains `NOT_YET_VERIFIED`.
+
+Run the hosted Multiboot2 parser and shared loader-core checks:
 
 ```sh
-/path/to/UnDOS/build-hdd.sh
+cmake -S Tests/Hosted -B build/stage15/hosted
+cmake --build build/stage15/hosted --target Multiboot2InfoTests GrubDirectTests
+build/stage15/hosted/tests/Multiboot2InfoTests
 ```
 
-The HDD refresh reuses the module or builds it when missing. It stages the
-managed `boot/` and `System/` paths once under `build/Staging/`, then copies
-only those files into the existing HDD.
-Both image paths stage the same font pair, its license, and the generated font
-test fixture. The refresh replaces these managed font files.
-
-The script requires Python 3, Docker with an available daemon, mtools, and
-`lsof`. It preserves the current GRUB menu and builds the current applications.
-It syncs without a boot test or a full-size candidate image.
-
-If the module is missing, run `./build-hdd.sh --prepare-toolchain` to prepare
-the module toolchain. The fallback build downloads the pinned GRUB source;
-its container runs without network access. The module is marked `GPLv3+`.
-Before distribution, verify the license requirements, including access to the
-corresponding source and license text.
-
-The direct handoff uses GRUB's generic relocation preparation API and a
-module-owned transition. It does not call GRUB's CPU-specific relocator boot
-tail. The preflight executes CPUID only when the EFLAGS.ID test proves it is
-available. The baseline path uses no CR4 instruction. A newer-CPU cleanup path
-reads CR4 only when CPUID reports PSE or PAE support, then clears only those
-supported bits. The QEMU 486 and Pentium runs exercise emulator profiles; they
-do not establish physical 386/486 compatibility. Physical CPU results remain
-`NOT_YET_VERIFIED`.
-
-The HDD helper checks disk identity, file inventories, manifest hashes and
-concurrent image access for `Tools/prepare-kernel-console-hdd.py`. It is not a
-standalone command.
-
-Run the hosted loader and atomic checks through CTest:
-
-```sh
-cmake -S Tests/Hosted -B build/grub-direct-loader/hosted
-cmake --build build/grub-direct-loader/hosted --target GrubDirectTests AtomicCmpxchgTests
-ctest --test-dir build/grub-direct-loader/hosted -R '^(GrubDirectTests|AtomicCmpxchgTests)$' --output-on-failure
-```
-
-`AtomicCmpxchgTests` compiles the same CMPXCHG loop bodies used by the HAL.
-On Apple Silicon, CMake targets x86-64 so macOS can run the harness through
-its x86 translation support.
-
-The direct loader accepts ELF32 i386 kernel and HAL images, bounds normalized
-memory-map handling to 512 MiB, and keeps the existing BootInfo ABI. It uses
-GRUB's generic relocation-copy engine followed by its own source-built
-transition. It does not replace the shipped GRUB runtime. The transition
-avoids CR4 on the baseline path and clears supported PAE/PSE bits only on the
-CPUID-proven path. No strict no-CR4 emulator or physical 386/486 result is
-available here. QEMU runs do not establish hardware compatibility or prove
-the complete cause of reported physical boot failures. Physical 386/486
-compatibility remains `NOT_YET_VERIFIED`.
+`GrubDirectTests` still covers shared loader-core behavior; it does not activate
+the legacy GRUB module. On Apple Silicon, hosted tests use the host compiler and
+do not need the cross-toolchain container.
 
 ## Bounded GUI development workflow
 
@@ -337,12 +336,13 @@ visual GUI check. `UNDOS_QEMU_MEMORY` accepts `8`, `16`, or `32` MiB for
 bounded low-memory scenarios and defaults to `32`. `UNDOS_QEMU_MACHINE`
 accepts `pc` (the default) or `isapc`. On `pc`, QEMU gives a PCI Cirrus
 GD5446 (1013:00B8), so `gfx_cirrus` loads through the CriticalDeviceDatabase
-and 800x600x16 is available. The IDE disk is on PIIX3 and uses PIO. On
+and 800x600x16 is available. The default `run-qemu.sh` path uses the legacy
+Root ATA PIO binding; the PCI IDE validation runner opts into PIIX3 MWDMA. On
 `isapc`, there is no PCI bus: the Cirrus card is ISA, `gfx_cirrus` does not
 bind, and only `gfx_vga` 640x480x4 registers. With the shipped `DISPLAY.CFG`
 (`800 600 16 60`), init then stops with a display setup error by design.
 
-`python3 Tools/progman-smoke.py --output build/grub-direct-loader/smoke --vga cirrus`
+`python3 Tools/progman-smoke.py --output build/stage15/smoke --vga cirrus`
 uses that wrapper to capture shell/menu/application checkpoints and verify a
 quoted argument reaches the demo; use `--vga std` for the fallback path. Inspect
 the generated PPM captures as well as the serial log.
@@ -364,7 +364,6 @@ It needs the ISO image, and it is verified only with `--vga cirrus`:
 
 ```sh
 ./build-hdd.sh
-python3 Tools/build.py grub-direct --docker --build-root build/build-hddimg --config Release
 python3 Tools/build.py image --docker --build-root build/build-hddimg --config Release
 UNDOS_IMAGE_DIR="$PWD/build/build-hddimg/image" python3 Tools/progman-smoke.py \
   --scenario cursor --vga cirrus --output build/CursorSmoke/cirrus

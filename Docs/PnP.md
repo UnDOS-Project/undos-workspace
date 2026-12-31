@@ -187,14 +187,15 @@ A driver that is demand-loaded later finds the ports taken by the fallback.
 Set `Disabled=true` on a Root ATA entry only to remove that fallback.
 
 `BusMasterDma` accepts only the strings `Enabled` and `Disabled`. When the
-value is absent or `Enabled`, the recognized PIIX4 path can negotiate UDMA when
-the drive, host timing, and DMA resources are ready. `Disabled`, any other
+value is absent or `Enabled`, the recognized PIIX3 path can negotiate MWDMA and
+the PIIX4 path can negotiate UDMA when the drive, host timing, and DMA resources
+are ready. `Disabled`, any other
 string, or a value that is not a string of at most 15 characters prevents
 adapter acquisition and keeps production I/O on PIO. If the `Device Parameters`
 key or the `BusMasterDma` value exists but cannot be opened, the controller
-start fails. `DmaSelfTest=1` suppresses production UDMA for that validation
+start fails. `DmaSelfTest=1` suppresses production DMA modes for that validation
 boot and runs the DMA self-test instead.
-Other controllers, including the PIIX3 example, remain on PIO. The scratch
+Other controllers remain on PIO. The scratch
 selector names `<channel>:<drive>` and the self-test writes only after the
 selected drive's LBA 0 begins with `UNDOSDMA`. See
 [ATA channel resources and modes](Storage.md#ata-channel-resources) for PRD
@@ -219,14 +220,14 @@ reference only if it was initially clear, and clears it on the last reference
 only when it enabled the bit. It releases remaining buffers and restores that
 ownership state when the PCI PDO is removed.
 
-`disk_ata` uses this provider for production I/O only on a compatibility-mode
-channel of a recognized Intel PIIX4 IDE function (`8086:7111`). A channel
-acquires an adapter when a disk start can negotiate UDMA: the drive advertises
-a UDMA mode, the channel is in compatibility mode and has a granted bus-master
-BAR4 view and a safely assigned IRQ, `BusMasterDma` is absent or `Enabled`,
-and `DmaSelfTest` is not set. Native-mode PIIX4 channels do not acquire an
-adapter for production I/O and use PIO until their runtime UDMA path is
-validated. The channel keeps one adapter for all of its
+`disk_ata` uses this provider for production I/O on compatibility-mode channels
+of recognized Intel PIIX3 (`8086:7010`) and PIIX4 (`8086:7111`) IDE functions.
+A channel acquires an adapter when a disk start can negotiate PIIX3 MWDMA or
+PIIX4 UDMA: the drive advertises a supported mode, the channel is in
+compatibility mode and has a granted bus-master BAR4 view and a safely assigned
+IRQ, `BusMasterDma` is absent or `Enabled`, and `DmaSelfTest` is not set.
+Native-mode channels do not acquire an adapter for production I/O and use PIO
+until their runtime timing paths are validated. The channel keeps one adapter for all of its
 disks. If adapter acquisition or PRD/buffer preparation fails during that disk
 start, the driver releases the adapter at once. If a later step fails (host
 timing or drive `SET FEATURES`), or a disk falls back to PIO after a DMA setup
@@ -235,12 +236,12 @@ channel keeps its adapter. The driver releases channel adapters only on
 controller stop, on controller start or restart, on a failed controller start,
 and on controller removal after all disk children are removed. The DMA
 self-test releases its own adapter when the test ends.
-ATAPI devices, other PCI IDE controllers (including PIIX3), and ISA, ISA PnP,
-and PC Card channels do not acquire an adapter for production I/O and use PIO.
+ATAPI devices, other PCI IDE controllers, and ISA, ISA PnP, and PC Card
+channels do not acquire an adapter for production I/O and use PIO.
 Each disk logs its selected mode once. A failed negotiation falls back to PIO.
 See [ATA channel resources and modes](Storage.md#ata-channel-resources) for
-the per-source support table and validation status. Real PIIX4 hardware
-behavior is un-verified.
+the per-source support table and validation status. Real PIIX3 and PIIX4
+hardware behavior is un-verified.
 
 ## ISA PnP resource setup
 

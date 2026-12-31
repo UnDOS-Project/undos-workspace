@@ -144,7 +144,7 @@ The current supported-feature matrix is:
 | Paint and GDI | `BeginPaint`/`EndPaint`, then `TextOut`, `ExtTextOut`, `DrawText`, `GetTextExtentPoint32`, `GetTextMetrics`, pens, solid brushes, `MoveToEx`/`LineTo`, `FillRect`, `PatBlt`, `SelectObject`, `DeleteObject` and `GetStockObject`. Memory DCs, bitmaps, indexed `CreateDIBSection`, `GetObject`, `SetDIBColorTable`, `SetDIBits`, `BitBlt` and indexed-DIB `StretchBlt` (`SRCCOPY`, `COLORONCOLOR`). Logical palettes: `CreatePalette`, `SetPaletteEntries`, `GetPaletteEntries`, `SelectPalette`, `RealizePalette`, `SetSystemPaletteUse`, `GetSystemPaletteUse` and `DEFAULT_PALETTE`. The system palette follows the active top-level window on 16-color and 256-color displays, and USER posts `WM_PALETTECHANGED` (see `Graphics.md`). `GetDeviceCaps` supports `HORZRES`, `VERTRES`, `BITSPIXEL`, `PLANES`, `NUMCOLORS`, `RASTERCAPS` (`RC_PALETTE`), `SIZEPALETTE`, `NUMRESERVED`, `COLORRES` and `LOGPIXELSX`/`LOGPIXELSY` (always 96). Ordinary GDI colors are sent to GFX as `COLORREF` values and mapped to the target surface at draw time; DIB color tables retain all 256 RGB entries. Dashed pens draw solid, and unsupported raster operations and stretch modes fail with `ERROR_CALL_NOT_IMPLEMENTED`. |
 | Resources | Apps register in-memory tables with `UndosRegisterResources`. `FindResource`, `LoadResource`, `LoadBitmap`, `LoadString`, `LoadAccelerators` and `RT_DIALOG` templates read from them. There is no PE or `.rc` loader. |
 | Controls and dialogs | `BUTTON`, single-line `EDIT`, `STATIC`, `LISTBOX` (including owner-draw) and `SCROLLBAR` classes, declared in `<winuser.h>`. The dialog manager reads `DLGTEMPLATE`/`DLGTEMPLATEEX` data and provides `DialogBoxParam`, `CreateDialogParam`, `EndDialog`, `IsDialogMessage` and the `*DlgItem*` helpers. `MessageBox` wraps its text at words and at newlines, limits the box width to 5/8 of the screen, and makes the box taller to fit the text (the box stays on the screen; text past 255 bytes is cut). Not provided: combo boxes, multi-line edit boxes and `WM_CTLCOLOR*`. |
-| Input and MDI | `SetTimer`/`KillTimer` (10 ms resolution), `SetCapture`/`ReleaseCapture`, `LoadCursor`/`SetCursor` (the selection is recorded, but the on-screen pointer does not change; see [Cursor position, clip and visibility](#cursor-position-clip-and-visibility)), `SetCursorPos`/`GetCursorPos`, `ClipCursor`/`GetClipCursor`, `ShowCursor`, `DragDetect`, and `GetSystemMetrics` (`SM_CXSCREEN`/`SM_CYSCREEN` read the primary display size and return 0 when the display cannot be read). The `MDIClient` class, `DefFrameProc`, `DefMDIChildProc`, the `WM_MDI*` messages and the Window menu list. |
+| Input and MDI | `SetTimer`/`KillTimer` (10 ms resolution), `SetCapture`/`ReleaseCapture`, monochrome `CreateCursor`/`DestroyCursor`/`SetCursor`, stock `LoadCursor` IDs, `SetCursorPos`/`GetCursorPos`, `ClipCursor`/`GetClipCursor`, `ShowCursor`, `DragDetect`, and `GetSystemMetrics` (`SM_CXSCREEN`/`SM_CYSCREEN` read the primary display size and return 0 when the display cannot be read). The `MDIClient` class, `DefFrameProc`, `DefMDIChildProc`, the `WM_MDI*` messages and the Window menu list. |
 | Files and shell | See [File and shell API](#file-and-shell-api). |
 | Other Win32 areas | Clipboard, common dialogs, the profile API, printing and Unicode (`W`) entry points are not implemented. |
 
@@ -331,7 +331,7 @@ a complete Windows access or share-mode model.
 | `*CriticalSection`, `Interlocked*` | Critical sections are recursive and sleep on an auto-reset event when contended. The event implementation uses the IPC event syscalls; the SDK behavior is unchanged. |
 | `GetDC`, `ReleaseDC` | A client-area DC outside `WM_PAINT` (USER GetDC 428, ReleaseDC 429), clipped to the visible client area; drawing reaches the screen at `ReleaseDC`. One per window at a time; `GetDC(NULL)` is not supported. |
 
-### Cursor position, clip and visibility
+### Cursor position, clip, visibility and shape
 
 These are USER32 functions in Windows 2000. In UnDOS they use USER syscalls
 `430`–`434` (`undos-abi/IDL/usersyscall.txt`). Kernel USER (`rawinput.cpp`) owns
@@ -343,7 +343,18 @@ the state. All coordinates are screen coordinates.
 | `GetCursorPos(POINT*)` | USER GetCursorPos 431. `NULL` fails with `ERROR_INVALID_PARAMETER`. |
 | `ClipCursor(const RECT*)` | USER ClipCursor 432. `NULL` releases the clip; any process can release it. Otherwise the caller must own the active window, or the call fails with `ERROR_ACCESS_DENIED`. An empty or inverted rectangle, or one with no part on the screen, fails with `ERROR_INVALID_PARAMETER`. The clip is the rectangle intersected with the screen, and the pointer moves into it at once. Real mouse input and `SetCursorPos` stay in the clip. |
 | `GetClipCursor(RECT*)` | USER GetClipCursor 433. Returns the clip, or the screen rectangle when there is no clip. `NULL` fails with `ERROR_INVALID_PARAMETER`. |
-| `ShowCursor(BOOL)` | USER ShowCursor 434. Adds 1 or subtracts 1 from the display count of the calling thread and returns the new count. The count starts at 0. The pointer is hidden while it is over a window of a thread with a negative count, or while such a window has the mouse capture. Over other windows and over the desktop the pointer stays visible. If the syscall fails, `ShowCursor` returns the last count that the kernel returned to this process. |
+| `ShowCursor(BOOL)` | USER ShowCursor 434. Adds 1 or subtracts 1 from the display count of the calling thread and returns the new count. The count starts at 0. The pointer is hidden while it is over a window of a thread with a negative count, or while such a window has the mouse capture. Over other windows and over the desktop the pointer stays visible, unless the active queue selected `SetCursor(NULL)`. If the syscall fails, `ShowCursor` returns the last count that the kernel returned to this process. |
+| `CreateCursor` / `DestroyCursor` | `CreateCursor` copies a monochrome Windows AND plane and XOR plane into a cursor handle. Width and height must be 1..32 pixels; the zero-based hot spot must be inside the image. Each row is padded to a 16-bit boundary, and pixels use most-significant-bit first order. `DestroyCursor` frees the SDK record; if it is current, the kernel keeps the copied shape until another `SetCursor` call. |
+| `SetCursor(HCURSOR)` | USER SetCursor 438. A custom cursor selects its copied shape. `NULL` hides the pointer; a stock cursor ID selects the default arrow (other stock IDs currently use the same arrow). The SDK's initial cursor handle is `IDC_ARROW`, which selects the monochrome System 7-style arrow. Class `hCursor` and `WM_SETCURSOR` behavior is not implemented. |
+
+Cursor AND/XOR pixels follow the Win32 truth table: `AND=1/XOR=0` is
+transparent, `AND=0/XOR=0` is black, `AND=0/XOR=1` is white, and
+`AND=1/XOR=1` inverts the destination in packed-pixel mode. The adapter-readback
+path draws black for invert because the adapter does not expose a safe pixel
+invert operation. Color cursors are not supported. Resource-backed `LoadCursor`
+is not implemented yet; only predefined stock IDs are usable. The exact visual
+match of the default arrow and cursor behavior on all display adapters are
+`NOT_YET_VERIFIED`.
 
 Decisions and automatic release:
 

@@ -10,7 +10,6 @@ Pull the published images:
 ```sh
 docker pull ghcr.io/undos-project/toolchain:latest
 docker pull ghcr.io/undos-project/userspace-base:latest
-docker build -t undos-clion-boot:dev -f Boot/cmake/Dockerfile Boot
 ```
 
 If a package is private, first use `docker login ghcr.io` with an account that has
@@ -24,10 +23,10 @@ toolchains. Use the exact names, because the presets select them by name:
 |---|---|---|
 | `UnDOS Toolchain` | `ghcr.io/undos-project/toolchain:latest` | `i686-elf-gcc` / `i686-elf-g++` |
 | `UnDOS SDK` | `ghcr.io/undos-project/userspace-base:latest` | `i686-elf-gcc` / `i686-elf-g++` |
-| `UnDOS Boot` | `undos-clion-boot:dev` | `gcc` / `g++` |
 
-Use the container's `cmake` and `make`. The Boot image adds the GRUB source-build
-tools to the published toolchain; it does not rebuild GCC or the SDK.
+Use the container's `cmake` and `make`. The Alpine-based toolchain image also
+installs the prebuilt GRUB binaries used for image assembly; project builds do
+not compile GRUB from source or build the retired `undos_direct` module.
 
 CMake presets cannot create CLion Docker toolchains. CLion also imports new
 preset profiles disabled by default. These are one-time IDE steps, not automatic
@@ -35,20 +34,20 @@ project configuration. See [CLion's preset documentation](https://www.jetbrains.
 
 ## Open and build
 
-Open `Boot/`, `drivers/`, `kernel/`, `kernel-hal-x86-old/`, `userspace-base/`, or
+Open `boot/`, `drivers/`, `kernel/`, `kernel-hal-x86-old/`, `userspace-base/`, or
 any application directory with a `CMakeLists.txt` under `userspace-apps/`.
 Enable `debug` or `release` in the CMake settings, then build its preset.
 Each project uses separate `build/clion-debug` and `build/clion-release` trees.
 Do not reuse host-compiler or root-workspace caches.
 
-The kernel and HAL select the kernel toolchain. Userspace-base selects its
-source SDK toolchain and its build preset stages the SDK at
+The kernel, HAL, and `boot/` Stage 1.5 select the kernel toolchain. Userspace-base
+selects its source SDK toolchain and its build preset stages the SDK at
 `build/clion-<config>/sdk`. Applications use the installed SDK at `/opt/undos-sdk`
-in the published userspace-base image. Boot builds a GRUB 2.14 i386-pc module at
-`build/clion-<config>/undos_direct.mod`; the module's build flags use debug
-information for Debug and size optimization for Release.
-The generated ELFs and GRUB module cannot run on the host. Deploy them to UnDOS;
-CLion host Run/Debug is not an OS boot configuration.
+in the published userspace-base image. `boot/` builds the Multiboot2 Stage 1.5
+ELF; it does not build a GRUB module. Build it from the workspace root with
+`python3 Tools/build.py stage15 --docker` or use the `boot/` CMake preset.
+The generated ELFs cannot run on the host. Deploy them to UnDOS; CLion host
+Run/Debug is not an OS boot configuration.
 
 The root CMake launcher remains available for Kernel, SDK, CRT, and native Hosted
 profiles. Use a native toolchain for Hosted, not one of the Docker cross-toolchains.
@@ -86,9 +85,9 @@ image digests in the named CLion toolchains and supply
 for Boot. The SDK image itself is the application's dependency; applications do
 not rebuild userspace-base.
 
-GRUB's version and SHA-512 pin are in `Boot/CMakeLists.txt` and
-`Boot/grub-source.sha512`. Change both together for a GRUB update and reset the
-Boot build tree. Compatibility with a different shipped GRUB runtime is
-**unverified**.
+The Alpine toolchain installs the prebuilt GRUB utilities and BIOS runtime
+(`grub` and `grub-bios`). Image assembly reads the runtime from the package
+installation; no GRUB binaries or modules need to be copied into the workspace.
+Validate Alpine package updates against the Multiboot2 image tests.
 
 For a complete OS image, use `./build-hdd.sh` from the repository root.

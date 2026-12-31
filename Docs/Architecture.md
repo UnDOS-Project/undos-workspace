@@ -4,14 +4,20 @@
 
 ## Current boot path
 
-The current image configuration invokes GRUB's `undos_direct` module with the
-kernel and HAL images. The Stage 1.5 sources remain in the repository as a
-separate legacy target; they are not the route in the current image
-configuration.
+The current image configuration starts the UnDOS Multiboot2 Stage 1.5 and
+preloads the kernel and HAL as GRUB modules. GRUB still supplies disk and
+filesystem access; the stage links the ELF images, constructs `BootInfo` and
+paging state, then transfers to the kernel. This is an interim GRUB-loaded
+stage, not the planned standalone BIOS bootloader. The old `undos_direct` GRUB
+module remains only as inactive legacy source.
 
 ```mermaid
 flowchart TB
-    GRUB[GRUB and undos_direct] --> Handoff[Kernel and HAL image handoff]
+    Firmware[Legacy BIOS] --> GRUB[GRUB]
+    GRUB --> Stage[UnDOS Multiboot2 Stage 1.5]
+    GRUB --> Modules[Preloaded kernel and HAL]
+    Modules --> Stage
+    Stage --> Handoff[ELF link, BootInfo, paging and transfer]
     Handoff --> Core[kernel_core_main]
     Core --> HAL[HAL_PLATFORM_Init]
     HAL --> Managers[VMM and Object Manager]
@@ -155,7 +161,8 @@ ownership.
 
 | Component | Responsibility |
 |---|---|
-| GRUB direct loader | Loads the kernel and HAL images and performs the current handoff. |
+| GRUB | Provides boot services, filesystem access, and preloads the stage and kernel/HAL modules. |
+| Multiboot2 Stage 1.5 | Validates modules and memory-map tags, links ELF images, builds `BootInfo` and paging state, and transfers to the kernel. |
 | HAL | Initializes hardware-specific CPU, memory, interrupt, timer, and I/O support. |
 | Kernel managers | Provide memory, objects, scheduling, resources, PnP, and VFS services. |
 | Drivers | Discover devices, implement device I/O, and expose partition volumes or filesystem services. |
@@ -174,4 +181,4 @@ use separate address ranges, as described in the [Application ABI](ApplicationAB
 - [GRUB image configuration](../Image/grub.cfg.in)
 - [Kernel entry and startup order](../kernel/Source/src/main.cpp)
 - [Archived stage 1.5 sources](../kernel-hal-x86-old/boot/trampoline.cpp)
-- [Direct loader](../Boot/GrubDirect/grub_adapter.c)
+- [Legacy direct loader](../boot/GrubDirect/grub_adapter.c)

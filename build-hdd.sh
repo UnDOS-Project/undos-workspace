@@ -2,18 +2,14 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s [--help | --prepare-toolchain]\n' "${0##*/}"
+  printf 'Usage: %s [--help]\n' "${0##*/}"
   printf 'Build a Release refresh and publish it as HDD_IMG.IMG (no QEMU boot test).\n'
-  printf 'If the module is missing, prepare its toolchain with --prepare-toolchain.\n'
 }
 
 if (($# > 0)); then
   if (($# == 1)) && [[ "$1" == "-h" || "$1" == "--help" ]]; then
     usage
     exit 0
-  fi
-  if (($# == 1)) && [[ "$1" == "--prepare-toolchain" ]]; then
-    exec python3 "$(dirname -- "${BASH_SOURCE[0]}")/Tools/build-grub-direct.py" --prepare-toolchain
   fi
   usage >&2
   printf 'error: unknown or unsupported argument\n' >&2
@@ -62,14 +58,15 @@ for stale_dir in "$build_root"/hdd-refresh-* "$build_root"/hdd-refresh; do
   fi
 done
 
-python3 Tools/build.py grub-direct --docker --build-root "$build_root" --config Release
+python3 Tools/build.py kernel --docker --build-root "$build_root" --config Release
+python3 Tools/build.py stage15 --docker --build-root "$build_root" --config Release
 python3 Tools/build.py apps --docker --build-root "$build_root" --config Release
 
 refresh_args=(
   --kernel-manifest "$build_root/kernel-components/Release/workspace-artifacts-Release.json"
   --apps-manifest "$build_root/apps/artifacts-Release.json"
   --loader-manifest "$build_root/kernel-components/Release/loader-artifacts-Release.json"
-  --direct-module build/grub-direct-loader/target/grub-core/undos_direct.mod
+  --stage15-elf "$build_root/stage15/Release/undos_stage15.elf"
   --staging build/Staging
 )
 python3 Tools/prepare-kernel-console-hdd.py "${refresh_args[@]}"

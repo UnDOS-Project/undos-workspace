@@ -14,14 +14,19 @@ ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("grub_runtime", ROOT / "Tools/grub_runtime.py")
 grub_runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(grub_runtime)
+stage_spec = importlib.util.spec_from_file_location(
+    "multiboot2_stage", ROOT / "Tools/multiboot2_stage.py"
+)
+multiboot2_stage = importlib.util.module_from_spec(stage_spec)
+stage_spec.loader.exec_module(multiboot2_stage)
 
-GRUB_MODINFO_SHA256 = "b58563eb74687c2a876fef2361e530e1a2e945468272be381ede7dcaa7519cab"
+GRUB_RUNTIME_DIRECTORY = Path("/usr/lib/grub/i386-pc")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel-manifest", type=Path, required=True)
-    parser.add_argument("--direct-module", type=Path, required=True)
+    parser.add_argument("--stage15", type=Path, required=True)
     parser.add_argument("--apps-manifest", type=Path, required=True)
     parser.add_argument("--loader-manifest", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -58,18 +63,18 @@ def main():
                 digest.update(block)
         return digest.hexdigest()
 
-    module_source = args.direct_module.resolve(strict=True)
-    if not module_source.is_file():
-        raise ValueError(f"Missing direct-loader module: {module_source}")
-    grub_runtime.validate_module(module_source)
-    grub_runtime.verify_runtime(ROOT / "Image/BootTools/grub/i386-pc")
-    if sha256(ROOT / "Image/BootTools/grub/i386-pc/modinfo.sh") != GRUB_MODINFO_SHA256:
-        raise ValueError("Shipped GRUB module options changed from the pinned input")
+    stage_source = args.stage15.resolve(strict=True)
+    if not stage_source.is_file():
+        raise ValueError(f"Missing Multiboot2 Stage 1.5 ELF: {stage_source}")
+    multiboot2_stage.validate_stage(stage_source)
+    grub_directory = GRUB_RUNTIME_DIRECTORY
+    grub_runtime.verify_runtime(grub_directory)
+    multiboot2_modules = grub_runtime.module_closure(grub_directory, "multiboot2")
     kernel_source = Path(kernel["files"]["boot/kernel.elf"])
     hal_source = Path(kernel["files"]["boot/hal_x86_old.elf"])
     kernel_hash = sha256(kernel_source)
     hal_hash = sha256(hal_source)
-    module_hash = sha256(module_source)
+    stage_hash = sha256(stage_source)
     if any("undos-boot" in key or "boot_x86_old" in key for key in kernel["files"]):
         raise ValueError("Fresh images must not require the archived boot target")
     if staging.exists():
@@ -100,15 +105,26 @@ def main():
     (grub / "grub.cfg").write_text(grub_config)
     direct_boot = staging / "boot/direct"
     direct_boot.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(stage_source, direct_boot / "undos_stage15.elf")
     shutil.copy2(kernel_source, direct_boot / "kernel.elf")
     shutil.copy2(hal_source, direct_boot / "hal_x86_old.elf")
     grub_modules = grub / "i386-pc"
     grub_modules.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(module_source, grub_modules / "undos_direct.mod")
-    if (sha256(direct_boot / "kernel.elf") != kernel_hash
-            or sha256(direct_boot / "hal_x86_old.elf") != hal_hash
-            or sha256(grub_modules / "undos_direct.mod") != module_hash):
-        raise ValueError("Staged direct-loader image files failed hash verification")
+    for module_name in multiboot2_modules:
+        shutil.copy2(grub_directory / f"{module_name}.mod",
+                     grub_modules / f"{module_name}.mod")
+    shutil.copy2(grub_directory / "moddep.lst", grub_modules / "moddep.lst")
+    if (sha256(direct_boot / "undos_stage15.elf") != stage_hash
+            or sha256(direct_boot / "kernel.elf") != kernel_hash
+            or sha256(direct_boot / "hal_x86_old.elf") != hal_hash):
+        raise ValueError("Staged Stage 1.5 image files failed hash verification")
+    for module_name in multiboot2_modules:
+        if (sha256(grub_directory / f"{module_name}.mod")
+                != sha256(grub_modules / f"{module_name}.mod")):
+            raise ValueError(f"Staged GRUB module failed hash verification: {module_name}")
+    if (sha256(grub_directory / "moddep.lst")
+            != sha256(grub_modules / "moddep.lst")):
+        raise ValueError("Staged GRUB module dependency list failed hash verification")
     if (staging / "boot/undos-boot").exists():
         raise ValueError("Fresh images must not contain an undos-boot artifact")
 
@@ -122,7 +138,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     run(sys.executable, ROOT / "Tools/make-initial-disk.py",
         output / "fat32.img", staging)
-    run("grub-mkrescue", f"--directory={ROOT / 'Image/BootTools/grub/i386-pc'}",
+    run("grub-mkrescue", f"--directory={GRUB_RUNTIME_DIRECTORY}",
         "-o", output / "os.iso", staging)
 
 

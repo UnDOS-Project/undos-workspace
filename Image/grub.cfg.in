@@ -1,10 +1,11 @@
+search --no-floppy --fs-uuid --set=root 3937-4D14
 set timeout=5
-set default=0
+set default="undos-console-vga"
 
-menuentry "UnDOS" {
-    insmod fat
-
-    insmod /boot/grub/i386-pc/undos_direct.mod
-    undos_direct /boot/direct/kernel.elf /boot/direct/hal_x86_old.elf -- CMDLINE=12 root=UUID=3937-4D14 rootfs=FAT
+menuentry "UnDOS (VGA console)" --id=undos-console-vga {
+    insmod /boot/grub/i386-pc/multiboot2.mod
+    multiboot2 /boot/direct/undos_stage15.elf CMDLINE=12 root=UUID=3937-4D14
+    module2 /boot/direct/kernel.elf kernel
+    module2 /boot/direct/hal_x86_old.elf hal
     boot
 }

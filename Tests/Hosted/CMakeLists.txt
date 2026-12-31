@@ -1,0 +1,26 @@
+cmake_minimum_required(VERSION 3.27)
+project(UnDOSHosted VERSION 0.0.1 LANGUAGES C CXX)
+option(UNDOS_SDK_TESTS_ONLY
+    "Build SDK and CRT tests without Kernel or application sources" OFF)
+set(TESTING_ONLY ON)
+include(../../kernel/cmake/Project.cmake)
+include(cmake/CPM.cmake)
+add_subdirectory(../../undos-abi ABI)
+
+if (NOT TARGET Catch2::Catch2WithMain)
+    CPMAddPackage("gh:catchorg/Catch2@3.15.1")
+endif ()
+enable_testing()
+include(${Catch2_SOURCE_DIR}/extras/Catch.cmake)
+
+if (UNDOS_SDK_TESTS_ONLY)
+    message(STATUS "UNDOS_SDK_TESTS_ONLY=ON: Kernel targets and API libraries are excluded")
+    add_subdirectory(tests)
+    return()
+endif ()
+
+add_subdirectory(../../kernel/KStd KStd)
+add_subdirectory(../../kernel/API API)
+find_package(Threads REQUIRED)
+add_subdirectory(main)
+add_subdirectory(tests)

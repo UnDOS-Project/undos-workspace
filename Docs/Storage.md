@@ -81,21 +81,27 @@ flowchart LR
 
 `disk_ata` drives one ATA channel for legacy, ISA and PC Card channel PDOs;
 one PCI IDE function can expose its primary and secondary channels in native
-or compatibility mode. Production UDMA is enabled only for a compatibility-mode
-channel of the validated Intel PIIX4 IDE function (`8086:7111`), with a granted
-bus-master BAR4 channel, a safely assigned channel IRQ, a usable DMA mapping,
-and a drive-advertised UDMA mode. Native-mode PIIX4 channels use PIO until their
-runtime UDMA path is validated; the driver logs "native-mode PCI IDE UDMA is not
-validated" as the fallback reason. The driver
-configures the host and drive and selects the highest common mode up to UDMA2.
-It logs the selected mode once per disk. Other PCI IDE controllers, legacy,
-ISA, and PC Card channels use batched PIO unless a compatible host path is
-implemented and validated. Setup failure also leaves or returns that disk to
-PIO; uncertain DMA batches are not retried.
+or compatibility mode. ATA disks use LBA28 when the drive advertises a usable
+LBA28 sector count. If not, a valid current or default CHS geometry enables
+PIO-only access; CHS PIO batches stop at each track boundary. A disk without
+either usable LBA28 capacity or valid CHS geometry is reported as not ready.
+Production MWDMA is enabled for LBA28 disks on a compatibility-mode channel of
+the Intel PIIX3 IDE function (`8086:7010`); production UDMA is enabled on the
+Intel PIIX4 IDE function (`8086:7111`). Both require a granted bus-master BAR4
+channel, a safely assigned channel IRQ, a usable DMA mapping, and a
+drive-advertised mode. The driver programs PIIX3 IDE timing registers for
+MWDMA0-2 and PIIX4 UDMA timing registers for UDMA0-2, selecting the highest
+common supported mode. Native-mode channels use PIO until their runtime timing
+paths are validated. The PCI IDE programming-interface bus-master bit
+advertises BM-DMA only; it is not a standard UDMA capability signal. Other PCI
+IDE controllers, legacy, ISA, and PC Card channels use batched PIO unless a
+compatible host path is implemented and validated. Setup failure leaves or
+returns the disk to PIO; uncertain DMA batches are not retried.
 
-UDMA commands are bounded to 128 sectors per batch by the DMA buffer and PRD
-limits. PIO reads and writes use ordered multi-sector commands, up to 256
-sectors. Partial-sector writes use read-modify-write. A successful write means
+MWDMA and UDMA commands are bounded to 128 sectors per batch by the DMA buffer
+and PRD limits. LBA28 PIO reads and writes use ordered multi-sector commands, up to 256
+sectors; CHS PIO batches stop at track boundaries. Partial-sector writes use
+read-modify-write. A successful write means
 that the ATA command completed; it does not mean that cached data is durable.
 The driver does not flush after each write. An explicit device `Flush`, used by
 `SyncFile` or `Sync`, sends `FLUSH CACHE` while serialized with other channel
@@ -114,7 +120,7 @@ against PCI device information instead of this two-port ordering.
 |---|---|---|
 | Port 0 | Command block (data through status/command) | at least 8 |
 | Port 1 | Control block (device control / alternate status); in PCI native mode, BAR1+2 or BAR3+2 | at least 1 |
-| Interrupt 0 | Channel IRQ | optional for PIO, because I/O is polled; necessary for UDMA |
+| Interrupt 0 | Channel IRQ | optional for PIO, because I/O is polled; necessary for MWDMA and UDMA |
 
 A port range must not extend past 0xFFFF. A channel without a control block is
 refused, because the driver needs SRST to reset it. On ISA, `bus_isa` reports
@@ -145,8 +151,8 @@ value. When only one of two compatibility-mode channels has a pair, the value
 is necessary. For example, a function with both channels in compatibility mode
 and only the secondary pair granted must set `CompatibilityChannels=Secondary`.
 That channel then keeps index 1, its compatibility IRQ, the BAR4+8 view, and the
-secondary PIIX4 UDMA enable and timing bits. The driver does not use the primary
-channel resources or timing for it.
+secondary-channel PIIX3 or PIIX4 timing registers. The driver does not use the
+primary channel resources or timing for it.
 
 IRQ grants also carry no channel identity, and `disk_ata` does not infer the
 owner from an IRQ number. The PCI function IRQ (INTx) belongs to the native-mode
@@ -193,8 +199,8 @@ Compatibility-mode PCI IDE setup uses
 | `LogConf/Irq` | `14,15` | One shared IRQ per listed compatibility pair, in the same order. A value equal to the PCI function IRQ, or a count that does not match the pairs, leaves the compatibility channels without an IRQ, on PIO. |
 | `Device Parameters/CompatibilityChannels` | `Primary`, `Secondary`, or `Both` | Names the channels that own the listed compatibility pairs. Necessary when a compatibility-mode channel has no pair. Any other value, a native-mode channel, or a pair-count mismatch makes all compatibility channels unavailable. |
 | `LogConf/IrqShare` | `Shared` | Use the same sharing policy as the legacy Root ATA entries. |
-| `Device Parameters/BusMasterDma` | `Enabled` or `Disabled` | `Disabled` blocks DMA acquisition and keeps production transfers on PIO. If absent, eligible PIIX4 channels may negotiate UDMA. |
-| `Device Parameters/DmaSelfTest` | `1` | Run the validation-only DMA self-test at successful start. This suppresses production UDMA for that validation boot so the self-test can own and release the channel. Absent or zero disables the self-test. |
+| `Device Parameters/BusMasterDma` | `Enabled` or `Disabled` | `Disabled` blocks DMA acquisition and keeps production transfers on PIO. If absent, eligible PIIX3 channels may negotiate MWDMA and PIIX4 channels may negotiate UDMA. |
+| `Device Parameters/DmaSelfTest` | `1` | Run the validation-only DMA self-test at successful start. This suppresses production MWDMA/UDMA for that validation boot so the self-test can own and release the channel. Absent or zero disables the self-test. |
 | `Device Parameters/DmaSelfTestScratch` | `1:0` | Optional secondary-channel/master selector for the guarded scratch write. |
 
 The Root ATA entries (`Start=BootFallback`) are processed only after the PCI
@@ -236,22 +242,23 @@ Removal removes disk children, stops each channel, disconnects its ISR, frees
 common buffers, releases the adapter, and then clears borrowed BAR4 views.
 The PCI provider restores Bus Master Enable only if it enabled that bit.
 
-Normal ATA start uses DMA only when the compatibility-mode PIIX4 host path and
-the drive negotiate a supported UDMA mode. The self-test is a validation hook only; it does not
-send SET FEATURES or change UDMA/MWDMA timing. When enabled, production UDMA is
-suppressed during that boot so the self-test can acquire, test, and release the
-channel without taking resources away from live I/O. It compares DMA reads
+Normal ATA start uses DMA only when the compatibility-mode PIIX3 MWDMA or PIIX4
+UDMA host path and the drive negotiate a supported mode. The self-test is a
+validation hook only; it does not send SET FEATURES or change DMA timing. When
+enabled, production DMA is suppressed during that boot so the self-test can
+acquire, test, and release the channel without taking resources away from live
+I/O. It compares DMA reads
 against PIO, checks PRD alignment, tests a guarded scratch write and a
 short-PRD fault, and checks release state.
 
 If SET FEATURES (set transfer mode) does not complete in a known state, the
 driver does not send another command on that channel until a reset makes the
 channel idle. This includes BSY that stays set, a floating status (0x00 or
-0xFF), or an unexpected DRQ. The driver first disables host UDMA timing for
+0xFF), or an unexpected DRQ. The driver first disables host DMA timing for
 that disk. Then it resets the channel and waits for an idle status. A reset can
 also change the other drive's mode, so the driver moves every disk on the
 channel to PIO. Only then does the probe continue to the slave device. Resume
-and post-reset UDMA restore use the same recovery. If the reset cannot be timed
+and post-reset DMA restore use the same recovery. If the reset cannot be timed
 or the channel does not become idle, the driver marks the channel unusable. It
 skips the slave probe, and reads, writes, and flushes on that channel return
 `DeviceNotReady`. A clean ABRT (ERR without DRQ) needs no reset; the driver
@@ -263,14 +270,16 @@ and the channel can become unusable (un-verified on hardware).
 
 | Source or mode | Resource source | DMA status |
 |---|---|---|
+| PCI IDE PIIX3 (`8086:7010`) compatibility mode | PCI instance `Service` plus `LogConf` and `Device Parameters` | Production QEMU selected MWDMA2 on both channels and mounted the root volume. Physical-controller behavior remains un-verified. |
 | PCI IDE PIIX4 (`8086:7111`) compatibility mode | PCI instance `Service` plus `LogConf` and `Device Parameters` | Production UDMA0-2 is negotiated per disk when both sides, the channel IRQ, and DMA resources are ready. QEMU selected UDMA2 and mounted the root volume; target-controller behavior remains un-verified. |
-| Other PCI IDE compatibility controllers, including PIIX3 | PCI instance `Service` plus `LogConf` and `Device Parameters` | Production UDMA is not implemented; PIO fallback. The optional bus-master self-test is validation-only. |
-| PCI IDE native mode, including PIIX4 | `bus_pci` BAR grants and INTx | PIO. Production UDMA is disabled for native-mode channels until the runtime path is validated; the driver logs the fallback reason. Runtime native-mode PIO behavior is un-verified. |
+| Other PCI IDE compatibility controllers | PCI instance `Service` plus `LogConf` and `Device Parameters` | Production DMA is not implemented; PIO fallback. The optional bus-master self-test is validation-only. |
+| PCI IDE native mode, including PIIX3 and PIIX4 | `bus_pci` BAR grants and INTx | PIO. Production MWDMA/UDMA is disabled for native-mode channels until the runtime path is validated; the driver logs the fallback reason. Runtime native-mode PIO behavior is un-verified. |
 | ISA legacy, ISA PnP, PC Card | Root hive, ISA PnP, or socket resources | PIO only; no compatible PCI IDE bus-master engine. |
 
 Run `./run-qemu-pci-ide.sh` to edit only image copies and validate both
-controllers. By default it runs the DMA self-test; set
-`QEMU_PCI_IDE_SELFTEST=0` to check production UDMA selection and root-volume
+controllers. Set `QEMU_PCI_IDE_VARIANT=piix3` or `piix4` to run only one
+controller variant. By default it runs the DMA self-test; set
+`QEMU_PCI_IDE_SELFTEST=0` to check production MWDMA/UDMA selection and root-volume
 mounting instead. The script first discovers the live BAR4 from the serial PCI
 log, then uses `config.py` and mtools to write the per-instance hive contract
 to a copy.
@@ -321,11 +330,20 @@ image checksum stayed
 
 With `QEMU_PCI_IDE_SELFTEST=0`, the production-mode boot selected UDMA2 for
 both PIIX4 channels and VolMgr mounted the root volume from the primary disk.
-The PIIX3 boot logged PIO fallback on both channels and mounted the same root
-volume. Both QEMU controller paths also passed their DMA self-test cases for
+Before production PIIX3 MWDMA support was added, the PIIX3 boot logged PIO
+fallback on both channels and mounted the same root volume. Both QEMU controller paths also passed their DMA self-test cases for
 1-, 8-, and 128-sector reads, PRD boundary splitting, short-PRD recovery, and
 channel release. The guarded secondary-channel DMA write was read back through
 PIO.
+
+On 2026-12-30, QEMU 11.2.0 `pc-i440fx-9.2` with `DmaSelfTest=1` passed PIIX3
+1-, 8-, and 128-sector DMA reads, PRD boundary splitting, short-PRD recovery,
+and release on both channels; the guarded secondary-channel scratch write
+passed, while the unselected primary scratch write was skipped. Since the
+self-test suppresses production DMA negotiation, this run does not validate
+PIIX3 MWDMA mode selection. With `DmaSelfTest=0`, the same QEMU version selected
+MWDMA2 on both PIIX3 channels and mounted the root volume from the primary disk.
+Physical PIIX3 hardware remains un-verified.
 
 A first-prompt capture on QEMU 11.1.3 with PIIX4 (`8086:7111`) reported PIO
 completion in 2.572 seconds and UDMA2 completion in 156.118 seconds. Both

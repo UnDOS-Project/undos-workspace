@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Build independent UnDOS projects without using the root IDE launcher."""
 import argparse
-import hashlib
 import json
 import subprocess
 import sys
@@ -18,7 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=(
         "sdk", "kernel", "hal-x86-old", "subsystem-network", "loader-elfundos",
-        "apps", "image", "grub-direct", "hosted",
+        "apps", "stage15", "image", "hosted",
         "docker-toolchain", "docker-sdk"))
     parser.add_argument("--docker", action="store_true", help="Run in the cross-toolchain container")
     parser.add_argument("--toolchain-image", default="gcc-standalone:i686-elf")
@@ -29,39 +28,15 @@ def main():
     parser.add_argument("--cmake-arg", action="append", default=[])
     parser.add_argument("--system-files", action="append", type=Path, default=[],
                         help="Explicit directory of extra files to stage under /System")
-    parser.add_argument("--direct-module", type=Path,
-                        help="Existing undos_direct.mod for image assembly")
-    parser.add_argument(
-        "--module-only", action="store_true",
-        help=argparse.SUPPRESS,
-    )
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if args.docker and args.command not in (
             "sdk", "kernel", "hal-x86-old", "subsystem-network",
-            "loader-elfundos", "apps", "image", "grub-direct"):
+            "loader-elfundos", "apps", "stage15", "image"):
         parser.error("--docker applies only to build commands")
-    if args.module_only and args.command != "grub-direct":
-        parser.error("--module-only applies only to grub-direct")
     build_root = args.build_root.resolve()
-    default_module = ROOT / "build/grub-direct-loader/target/grub-core/undos_direct.mod"
-    if args.command == "image" and args.direct_module is None:
-        run(sys.executable, ROOT / "Tools/build-grub-direct.py")
-        args.direct_module = default_module
     if args.docker:
-        if args.command == "grub-direct":
-            relative_build = build_root.relative_to(ROOT)
-            (build_root / "tmp").mkdir(parents=True, exist_ok=True)
-            run("docker", "run", "--rm", "--pull=never", "--network=none", "-e",
-                f"TMPDIR=/src/{relative_build / 'tmp'}",
-                "-v", f"{ROOT}:/src", "-w", "/src",
-                args.toolchain_image, "python3", "Tools/build.py", "kernel",
-                "--build-root", str(Path("/src") / relative_build),
-                "--config", args.config, "--jobs", args.jobs,
-                *(("--cmake-arg=" + argument) for argument in args.cmake_arg))
-            run(sys.executable, ROOT / "Tools/build-grub-direct.py")
-            return
         relative_build = build_root.relative_to(ROOT)
         (build_root / "tmp").mkdir(parents=True, exist_ok=True)
         command = ["python3", "Tools/build.py", args.command,
@@ -71,10 +46,8 @@ def main():
             command.append("--cmake-arg=" + argument)
         for directory in args.system_files:
             command.extend(("--system-files", str(Path("/src") / directory.resolve().relative_to(ROOT))))
-        if args.direct_module:
-            command.extend(("--direct-module",
-                            str(Path("/src") / args.direct_module.resolve().relative_to(ROOT))))
-        run("docker", "run", "--rm", "--pull=never", "--network=none", "-e",
+        run("docker", "run", "--rm", "--pull=never",
+            "--network=none", "-e",
             f"TMPDIR=/src/{relative_build / 'tmp'}",
             "-v", f"{ROOT}:/src", "-w", "/src",
             args.toolchain_image, *command)
@@ -95,7 +68,8 @@ def main():
         configure = ["cmake", "-S", ROOT / source, "-B", directory,
                      f"-DCMAKE_BUILD_TYPE={args.config}", *options]
         if cross:
-            if source in ("kernel", "drivers", "kernel-hal-x86-old"):
+            if source in ("kernel", "drivers", "kernel-hal-x86-old",
+                          "boot/Stage15"):
                 toolchain = ROOT / "kernel/cmake/i686-toolchain.cmake"
             elif source.startswith("userspace-apps/") or source == "Tests/ABI":
                 toolchain = sdk_prefix / "share/cmake/UnDOS/UnDOS-toolchain.cmake"
@@ -145,20 +119,22 @@ def main():
             "--manifest", app_manifest, "--config", args.config, "--jobs", args.jobs,
             *(("--cmake-arg=" + argument) for argument in args.cmake_arg))
         files = json.loads(app_manifest.read_text())["files"]
-        output = build_root / "apps-sdk" / "ABI" / args.config
-        directory = cmake("Tests/ABI", "apps-sdk/ABI",
-                          f"-DUnDOS_DIR={sdk_prefix / 'share/cmake/UnDOS'}",
-                          f"-DUNDOS_SDK_ROOT={sdk_prefix}",
-                          f"-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=$<1:{output}>",
-                          f"-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=$<1:{output}>")
-        for filename in ("abitest.elf", "abitest.so", "abinext.so", "abimiss.elf"):
-            path = directory / filename
-            if not path.is_file():
-                raise RuntimeError(f"Missing application artifact: {path}")
-            destination = "System/" + filename
-            if destination in files:
-                raise RuntimeError(f"Duplicate application artifact: {destination}")
-            files[destination] = str(path)
+        abi_source = ROOT / "Tests/ABI"
+        if abi_source.is_dir():
+            output = build_root / "apps-sdk" / "ABI" / args.config
+            directory = cmake("Tests/ABI", "apps-sdk/ABI",
+                              f"-DUnDOS_DIR={sdk_prefix / 'share/cmake/UnDOS'}",
+                              f"-DUNDOS_SDK_ROOT={sdk_prefix}",
+                              f"-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=$<1:{output}>",
+                              f"-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=$<1:{output}>")
+            for filename in ("abitest.elf", "abitest.so", "abinext.so", "abimiss.elf"):
+                path = directory / filename
+                if not path.is_file():
+                    raise RuntimeError(f"Missing application artifact: {path}")
+                destination = "System/" + filename
+                if destination in files:
+                    raise RuntimeError(f"Duplicate application artifact: {destination}")
+                files[destination] = str(path)
         manifest.write_text(json.dumps({"files": files}, indent=2) + "\n")
 
     if args.command == "sdk":
@@ -173,19 +149,19 @@ def main():
         cmake("kernel", "kernel-components", target="native_elf_loader")
     elif args.command == "apps":
         apps()
+    elif args.command == "stage15":
+        cmake("boot/Stage15", "stage15")
     elif args.command == "hosted":
         directory = cmake("Tests/Hosted", "hosted", cross=False)
         run("ctest", "--test-dir", directory, "--build-config", args.config,
             "--output-on-failure", "--parallel", args.jobs)
-    elif args.command == "grub-direct":
-        kernel()
-        run(sys.executable, ROOT / "Tools/build-grub-direct.py")
     elif args.command == "image":
         directory = kernel()
         apps()
+        stage_directory = cmake("boot/Stage15", "stage15")
         run(sys.executable, ROOT / "Image/assemble.py",
             "--kernel-manifest", directory / f"workspace-artifacts-{args.config}.json",
-            "--direct-module", args.direct_module.resolve(),
+            "--stage15", stage_directory / "undos_stage15.elf",
             "--apps-manifest", build_root / "apps" / f"artifacts-{args.config}.json",
             "--loader-manifest", directory / f"loader-artifacts-{args.config}.json",
             "--output", build_root / "image",

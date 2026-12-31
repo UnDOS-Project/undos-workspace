@@ -7,7 +7,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -26,43 +25,15 @@ def load_helper():
     return helper
 
 
-def validate_existing_vga_menu(config):
-    header_pattern = re.compile(
-        rb'(?m)^[ \t]*menuentry[ \t]+"[^"\r\n]*"[ \t]+'
-        rb'--id=undos-console-vga[ \t]*\{[ \t]*$'
+def load_stage_validator():
+    spec = importlib.util.spec_from_file_location(
+        "multiboot2_stage", ROOT / "Tools/multiboot2_stage.py"
     )
-    headers = list(header_pattern.finditer(config))
-    if len(headers) != 1 or config.count(b"--id=undos-console-vga") != 1:
-        raise ValueError("Source must contain exactly one undos-console-vga entry")
-    defaults = [
-        line.strip()
-        for line in re.findall(
-            rb"(?m)^[ \t]*set[ \t]+default(?:[ \t]*=|[ \t]+)[^\r\n]*$",
-            config,
-        )
-    ]
-    if (not defaults
-            or defaults[-1] != b'set default="undos-console-vga"'
-            or defaults.count(b'set default="undos-console-vga"') != 1
-            or defaults[:-1] not in ([], [b"set default=0"])):
-        raise ValueError("Source must retain the undos-console-vga default")
-    start = headers[0].end()
-    closing = re.search(rb"(?m)^[ \t]*}[ \t]*$", config[start:])
-    if closing is None:
-        raise ValueError("The undos-console-vga entry is not closed")
-    expected = [
-        b"insmod /boot/grub/i386-pc/undos_direct.mod",
-        b"undos_direct /boot/direct/kernel.elf /boot/direct/hal_x86_old.elf"
-        b" -- CMDLINE=12 root=UUID=3937-4D14",
-        b"boot",
-    ]
-    lines = [
-        line.strip()
-        for line in config[start:start + closing.start()].splitlines()
-        if line.strip()
-    ]
-    if lines != expected:
-        raise ValueError("The undos-console-vga entry differs from the expected payloads")
+    validator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    return validator
+
+
 
 
 def staging_path(staging, destination):
@@ -80,8 +51,8 @@ def copy_staged(destination, source, staging):
     shutil.copy2(source, target)
 
 
-def build_staging(helper, staging, kernel_manifest, direct_manifest,
-                  direct_module, apps_manifest, loader_manifest):
+def build_staging(helper, staging, kernel_manifest, stage15_elf,
+                  apps_manifest, loader_manifest):
     kernel_manifest = kernel_manifest.resolve(strict=True)
     kernel = json.loads(kernel_manifest.read_text())
     files = kernel["files"]
@@ -97,20 +68,14 @@ def build_staging(helper, staging, kernel_manifest, direct_manifest,
         apps = json.loads(apps_manifest.resolve(strict=True).read_text())
         if "System/ELoader.elf" in apps["files"]:
             raise ValueError("Application manifest must not contain System/ELoader.elf")
-    if direct_manifest is not None:
-        module, kernel_elf, hal, _ = helper.read_manifest_inputs(
-            kernel_manifest, direct_manifest.resolve(strict=True)
-        )
-    else:
-        if direct_module is None:
-            raise ValueError("A direct module is required without a direct manifest")
-        module = direct_module.resolve(strict=True)
-        kernel_elf = helper.repo_path(files["boot/kernel.elf"])
-        hal = helper.repo_path(files["boot/hal_x86_old.elf"])
-        for label, source in (("module", module), ("kernel", kernel_elf),
-                              ("hal", hal)):
-            if not source.is_file():
-                raise ValueError(f"Missing {label} artifact: {source}")
+    stage_source = helper.repo_path(stage15_elf)
+    kernel_elf = helper.repo_path(files["boot/kernel.elf"])
+    hal = helper.repo_path(files["boot/hal_x86_old.elf"])
+    for label, source in (("Stage 1.5", stage_source),
+                          ("kernel", kernel_elf), ("HAL", hal)):
+        if not source.is_file():
+            raise ValueError(f"Missing {label} artifact: {source}")
+    load_stage_validator().validate_stage(stage_source)
 
     staging = staging.resolve()
     if staging.parent != (ROOT / "build").resolve() or staging.name != "Staging":
@@ -121,7 +86,8 @@ def build_staging(helper, staging, kernel_manifest, direct_manifest,
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
 
-    for destination, source in zip(helper.DIRECT_PATHS, (module, kernel_elf, hal)):
+    for destination, source in zip(
+            helper.STAGE15_PATHS, (stage_source, kernel_elf, hal)):
         copy_staged(destination, source, staging)
     system_files = {
         destination: source
@@ -164,27 +130,11 @@ def staged_files(staging):
     return sorted(path for path in staging.rglob("*") if path.is_file())
 
 
-def stage_existing_grub_config(helper, image, staging):
-    config = helper.run_bytes(
-        "mtype", "-i", helper.mtools_spec(image),
-        "::/boot/grub/grub.cfg",
-    )
-    validate_existing_vga_menu(config)
-    target = staging / "boot/grub/grub.cfg"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(config)
-
-
 def sync_staging(helper, image, staging):
     image = image.resolve(strict=True)
     helper.require_exclusive_image_access(image)
     original_identity = helper.disk_identity(image)
     original_directories, original_files = helper.inventory(image)
-    config_path = "/boot/grub/grub.cfg"
-    original_config = helper.run_bytes(
-        "mtype", "-i", helper.mtools_spec(image), f"::{config_path}"
-    )
-    validate_existing_vga_menu(original_config)
 
     files = staged_files(staging)
     if not files:
@@ -223,10 +173,6 @@ def sync_staging(helper, image, staging):
         record = current_files[destination]
         if record["sha256"] != helper.sha256_file(source):
             raise ValueError(f"Staged file differs after sync: {destination}")
-    if helper.run_bytes(
-            "mtype", "-i", helper.mtools_spec(image), f"::{config_path}"
-    ) != original_config:
-        raise ValueError("HDD GRUB menu changed during sync")
     if helper.disk_identity(image) != original_identity:
         raise ValueError("HDD identity changed during sync")
     with image.open("rb") as synchronized:
@@ -237,9 +183,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path, default=ROOT / "HDD_IMG.IMG")
     parser.add_argument("--kernel-manifest", type=Path, required=True)
-    direct = parser.add_mutually_exclusive_group(required=True)
-    direct.add_argument("--direct-manifest", type=Path)
-    direct.add_argument("--direct-module", type=Path)
+    parser.add_argument("--stage15-elf", type=Path, required=True)
     parser.add_argument("--apps-manifest", type=Path)
     parser.add_argument("--loader-manifest", type=Path, required=True)
     parser.add_argument("--staging", type=Path, default=DEFAULT_STAGING)
@@ -257,12 +201,10 @@ def main():
             helper,
             args.staging,
             args.kernel_manifest,
-            args.direct_manifest,
-            args.direct_module,
+            args.stage15_elf,
             args.apps_manifest,
             args.loader_manifest,
         )
-        stage_existing_grub_config(helper, image, staging)
         sync_staging(helper, image, staging)
     print(f"Published {len(staged_files(staging))} staged files to {image}")
 

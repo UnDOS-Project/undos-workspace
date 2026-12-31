@@ -9,9 +9,15 @@ partition_offset="${HDD_PARTITION_OFFSET:-516096}"
 output_root="${QEMU_PCI_IDE_OUTPUT_DIR:-$repo_root/build/qemu-pci-ide}"
 scratch_magic="${QEMU_PCI_IDE_SCRATCH_MAGIC-UNDOSDMA}"
 selftest="${QEMU_PCI_IDE_SELFTEST:-1}"
+variant_selection="${QEMU_PCI_IDE_VARIANT:-both}"
 
 if [[ "$selftest" != 0 && "$selftest" != 1 ]]; then
   printf 'error: QEMU_PCI_IDE_SELFTEST must be 0 or 1\n' >&2
+  exit 1
+fi
+if [[ "$variant_selection" != both && "$variant_selection" != piix3 &&
+      "$variant_selection" != piix4 ]]; then
+  printf 'error: QEMU_PCI_IDE_VARIANT must be both, piix3, or piix4\n' >&2
   exit 1
 fi
 
@@ -198,8 +204,8 @@ run_variant() {
           "$selftest_log" >&2
         return 1
       fi
-    elif ! grep -q 'selected PIO' "$selftest_log"; then
-      printf 'error: PIIX3 did not report its PIO fallback; see %s\n' \
+    elif ! grep -Eq 'selected MWDMA[0-2]' "$selftest_log"; then
+      printf 'error: PIIX3 did not select a production MWDMA mode; see %s\n' \
         "$selftest_log" >&2
       return 1
     fi
@@ -208,7 +214,8 @@ run_variant() {
       return 1
     fi
     printf '%s production mode log: %s\n' "$variant" "$selftest_log"
-    grep -E 'selected (UDMA[0-2]|PIO)|VolMgr: Volume .* uses disk' "$selftest_log"
+    grep -E 'selected (MWDMA[0-2]|UDMA[0-2]|PIO)|VolMgr: Volume .* uses disk' \
+      "$selftest_log"
     rm -f -- "$discovery_copy" "$configured_copy" "$scratch_disk"
     return
   fi
@@ -249,7 +256,13 @@ run_variant() {
   rm -f -- "$discovery_copy" "$configured_copy" "$scratch_disk"
 }
 
-run_variant piix3 pc-i440fx-9.2
-run_variant piix4 pc-i440fx-9.2,x-south-bridge=piix4-isa
+case "$variant_selection" in
+  piix3) run_variant piix3 pc-i440fx-9.2 ;;
+  piix4) run_variant piix4 pc-i440fx-9.2,x-south-bridge=piix4-isa ;;
+  both)
+    run_variant piix3 pc-i440fx-9.2
+    run_variant piix4 pc-i440fx-9.2,x-south-bridge=piix4-isa
+    ;;
+esac
 rm -f -- "$run_dir/MACHI"
 printf 'Serial logs saved under %s\n' "$run_dir"
